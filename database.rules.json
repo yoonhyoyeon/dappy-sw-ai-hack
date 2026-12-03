@@ -1,0 +1,38 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "buildings": {
+      ".read": true,
+      "$building": {
+        "$floor": {
+          ".write": "newData.exists()",
+          ".validate": "newData.hasChildren(['buildingName', 'floor', 'updatedAt'])"
+        }
+      }
+    },
+    "rooms": {
+      "$building": {
+        "$floor": {
+          ".read": true,
+          "seed": {
+            ".write": "newData.exists()",
+            ".validate": "newData.isString()"
+          },
+          "updates": {
+            ".write": true,
+            "$key": {
+              ".validate": "newData.isString() && newData.val().length < 1000000"
+            }
+          },
+          "presence": {
+            "$client": {
+              ".write": true,
+              ".validate": "newData.hasChildren(['name', 'color'])"
+            }
+          }
+        }
+      }
+    }
+  }
+}

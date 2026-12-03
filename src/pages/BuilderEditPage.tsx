@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from '@tanstack/react-router';
 import toast from 'react-hot-toast';
 import BuilderScene from '../components/BuilderScene';
+import { ObjectInfo } from '../types/floorPlan';
 import { getAllBuildings, getBuildingFloors, loadFloorPlan, updateFloorPlan } from '../lib/firebase';
 
 /**
@@ -14,7 +15,7 @@ export default function BuilderEditPage() {
   const [selectedBuilding, setSelectedBuilding] = useState<string>('');
   const [floors, setFloors] = useState<number[]>([]);
   const [selectedFloor, setSelectedFloor] = useState<number>(1);
-  const [loadedObjects, setLoadedObjects] = useState<any[] | null>(null);
+  const [loadedObjects, setLoadedObjects] = useState<ObjectInfo[] | null>(null);
   const [loadedBuildingInfo, setLoadedBuildingInfo] = useState<{ buildingName: string; floor: number } | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -27,12 +28,8 @@ export default function BuilderEditPage() {
 
     try {
       await updateFloorPlan(loadedBuildingInfo.buildingName, loadedBuildingInfo.floor, objects);
+      // 함께 편집 중일 수 있으므로 저장해도 편집 화면에 머문다
       toast.success('도면이 업데이트되었습니다!');
-      
-      // 1초 후 빌더 인트로로 리다이렉트
-      setTimeout(() => {
-        navigate({ to: '/builder' });
-      }, 1000);
     } catch (error) {
       toast.error('업데이트에 실패했습니다.');
       console.error('업데이트 실패:', error);
@@ -114,6 +111,7 @@ export default function BuilderEditPage() {
       {/* BuilderScene */}
       <BuilderScene 
         initialObjects={loadedObjects}
+        roomPath={loadedBuildingInfo && `rooms/${loadedBuildingInfo.buildingName}/${loadedBuildingInfo.floor}`}
         buildingInfo={loadedBuildingInfo}
         onSave={handleSave}
       />

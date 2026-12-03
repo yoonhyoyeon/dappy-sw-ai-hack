@@ -23,6 +23,21 @@ npm install
 npm run dev
 ```
 
+### 동시 편집을 로컬에서 실행
+
+실제 DB 대신 Firebase 에뮬레이터를 사용합니다(Java 21 이상 필요).
+
+```bash
+npm run emulator      # 터미널 1: Realtime Database 에뮬레이터
+npm run dev:emulator  # 터미널 2: 에뮬레이터에 연결된 개발 서버
+```
+
+`/builder/create`에서 도면을 저장한 뒤, 브라우저 창 두 개로 `/builder/edit`에서 같은 도면을 엽니다.
+
+- `src/collab/floorPlanDoc.ts` — 도면을 담는 Yjs 문서 구조
+- `src/collab/firebaseProvider.ts` — Yjs 변경분과 접속 정보를 Realtime Database로 주고받는 provider
+- `database.rules.json` — DB 보안 규칙
+
 ### 빌드
 
 ```bash

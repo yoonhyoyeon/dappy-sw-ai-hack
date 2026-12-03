@@ -1,32 +1,24 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera } from '@react-three/drei';
 import toast from 'react-hot-toast';
-import { Zone } from '../types/zone';
+import { useFloorPlan } from '../collab/useFloorPlan';
+import { SyncStatus } from '../collab/firebaseProvider';
+import { ObjectInfo, ObjectType, Vec3 } from '../types/floorPlan';
+import DraggableObject from './DraggableObject';
+import PeerSelection from './PeerSelection';
 import ZoneBox from './ZoneBox';
 import { DoubleStairs } from './Stairs';
 import Extinguisher from './Extinguisher';
 import Elevator from './Elevator';
 import FireHydrant from './FireHydrant';
 
-/**
- * 오브젝트 타입
- */
-type ObjectType = 'wall' | 'zone' | 'extinguisher' | 'stairs' | 'elevator' | 'firehydrant';
-
-/**
- * 오브젝트 정보 타입
- */
-interface ObjectInfo {
-  id: string;
-  type: ObjectType;
-  position: [number, number, number];
-  size: [number, number, number];
-  rotation?: [number, number, number];
-  // Zone 전용
-  zone?: Zone;
-  zoneName?: string;
-}
+const STATUS_LABEL: Record<SyncStatus, string> = {
+  connecting: '연결 중...',
+  synced: '실시간 동기화 중',
+  offline: '연결 끊김 — 다시 연결되면 반영됩니다',
+  error: '동기화 실패 — 변경이 공유되지 않습니다',
+};
 
 /**
  * 편집 가능한 오브젝트 컴포넌트
@@ -237,39 +229,34 @@ function EditableObject({
  */
 export default function BuilderScene({ 
   onSave,
-  initialObjects: propInitialObjects,
+  initialObjects = null,
+  roomPath = null,
   buildingInfo
 }: { 
   onSave?: (objects: ObjectInfo[]) => void;
-  initialObjects?: any[] | null;
+  initialObjects?: ObjectInfo[] | null;
+  /** 함께 편집할 방의 DB 경로. 없으면 혼자 편집한다. */
+  roomPath?: string | null;
   buildingInfo?: { buildingName: string; floor: number } | null;
 }) {
   const wallHeight = 0.7;
   const wallThickness = 0.1;
 
-  // 기본 초기 오브젝트 데이터 (F2Scene의 도면 데이터 기반)
-  const defaultInitialObjects: ObjectInfo[] = [];
-
-  const [objects, setObjects] = useState<ObjectInfo[]>(
-    propInitialObjects || defaultInitialObjects
-  );
+  const {
+    objects, peers, status,
+    add, update, remove, undo, redo, beginEdit,
+    setSelectedId: shareSelectedId,
+  } = useFloorPlan(roomPath, initialObjects);
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [objectTypeToAdd, setObjectTypeToAdd] = useState<ObjectType>('wall');
   const [isPanelOpen, setIsPanelOpen] = useState<boolean>(true);
 
-  // propInitialObjects가 변경될 때 objects 상태 업데이트
+  const justDraggedRef = useRef(false);
+
+  // 내가 선택한 오브젝트를 다른 편집자에게 알린다
   useEffect(() => {
-    if (propInitialObjects !== undefined) {
-      if (propInitialObjects && propInitialObjects.length > 0) {
-        setObjects(propInitialObjects);
-        console.log('✅ 불러온 오브젝트 반영:', propInitialObjects);
-      } else {
-        // null이거나 빈 배열이면 기본값으로 초기화
-        setObjects(defaultInitialObjects);
-        console.log('✅ 초기 오브젝트로 초기화');
-      }
-    }
-  }, [propInitialObjects]);
+    shareSelectedId(selectedObjectId);
+  }, [selectedObjectId, roomPath, initialObjects, shareSelectedId]);
 
   // 새 오브젝트 추가
   const addObject = () => {
@@ -336,31 +323,30 @@ export default function BuilderScene({
         break;
     }
     
-    setObjects([...objects, newObject]);
+    beginEdit();
+    add(newObject);
     setSelectedObjectId(newObject.id);
   };
 
   // 오브젝트 삭제
   const deleteObject = () => {
     if (selectedObjectId) {
-      setObjects(objects.filter(o => o.id !== selectedObjectId));
+      beginEdit();
+      remove(selectedObjectId);
       setSelectedObjectId(null);
     }
   };
 
   // 선택된 오브젝트 정보 업데이트
   const updateSelectedObject = (updates: Partial<ObjectInfo>) => {
-    if (selectedObjectId) {
-      setObjects(objects.map(o => 
-        o.id === selectedObjectId 
-          ? { ...o, ...updates }
-          : o
-      ));
-    }
+    // 숫자 칸을 비우면 NaN이 들어온다. 다른 사람 화면까지 깨지지 않게 무시한다.
+    const hasNaN = Object.values(updates).some(v => Array.isArray(v) && v.some(Number.isNaN));
+    if (selectedObjectId && !hasNaN) update(selectedObjectId, updates);
   };
 
   // 오브젝트 클릭 핸들러
   const handleObjectClick = (objectId: string) => {
+    if (justDraggedRef.current) return;
     if (selectedObjectId === objectId) {
       // 선택된 오브젝트를 다시 클릭하면 선택 해제
       setSelectedObjectId(null);
@@ -379,64 +365,50 @@ export default function BuilderScene({
         return;
       }
 
-      // 백스페이스: 선택된 오브젝트 삭제
-      if (e.key === 'Backspace' && selectedObjectId) {
+      // Ctrl/Cmd+Z: 실행 취소, Shift를 함께 누르면 다시 실행 (내가 한 편집만)
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
-        setObjects(prevObjects => prevObjects.filter(obj => obj.id !== selectedObjectId));
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+
+      const selected = objects.find(o => o.id === selectedObjectId);
+      if (!selected) return;
+
+      // 백스페이스: 선택된 오브젝트 삭제
+      if (e.key === 'Backspace') {
+        e.preventDefault();
+        beginEdit();
+        remove(selected.id);
         setSelectedObjectId(null);
         return;
       }
 
-      if (!selectedObjectId) return;
-
       const moveAmount = e.shiftKey ? 0.05 : 0.1; // Shift 키로 미세 조정 (0.05), 일반 (0.1)
       const rotateAmount = e.shiftKey ? (Math.PI / 36) : (Math.PI / 4); // Shift: 5도, 일반: 45도
-      let actionTaken = false;
+      const [x, y, z] = selected.position;
+      const [rx, ry, rz] = selected.rotation ?? [0, 0, 0];
 
-      setObjects(prevObjects => prevObjects.map(obj => {
-        if (obj.id !== selectedObjectId) return obj;
-
-        let newPosition: [number, number, number] = [...obj.position];
-        let newRotation: [number, number, number] = obj.rotation ? [...obj.rotation] : [0, 0, 0];
-
-        switch (e.key) {
-          case 'ArrowLeft':
-            newPosition[0] -= moveAmount;
-            actionTaken = true;
-            break;
-          case 'ArrowRight':
-            newPosition[0] += moveAmount;
-            actionTaken = true;
-            break;
-          case 'ArrowUp':
-            newPosition[2] -= moveAmount;
-            actionTaken = true;
-            break;
-          case 'ArrowDown':
-            newPosition[2] += moveAmount;
-            actionTaken = true;
-            break;
-          case ' ': // 스페이스바
-            newRotation[1] += rotateAmount;
-            // 360도 범위 내로 정규화
-            if (newRotation[1] >= Math.PI * 2) {
-              newRotation[1] -= Math.PI * 2;
-            }
-            actionTaken = true;
-            break;
-        }
-
-        if (actionTaken) {
-          e.preventDefault();
-          return { ...obj, position: newPosition, rotation: newRotation };
-        }
-        return obj;
-      }));
+      // 위치와 회전은 바뀐 것만 보낸다. 함께 보내면 다른 사람이 동시에 한 회전을 덮어쓴다.
+      const moves: Record<string, Vec3> = {
+        ArrowLeft: [x - moveAmount, y, z],
+        ArrowRight: [x + moveAmount, y, z],
+        ArrowUp: [x, y, z - moveAmount],
+        ArrowDown: [x, y, z + moveAmount],
+      };
+      if (moves[e.key]) {
+        e.preventDefault();
+        update(selected.id, { position: moves[e.key] });
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        update(selected.id, { rotation: [rx, (ry + rotateAmount) % (Math.PI * 2), rz] });
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedObjectId]);
+  }, [selectedObjectId, objects, update, remove, undo, redo, beginEdit]);
 
   const selectedObject = objects.find(o => o.id === selectedObjectId);
 
@@ -465,17 +437,35 @@ export default function BuilderScene({
           
           {/* 오브젝트들 */}
           {objects.map((object) => (
-            <EditableObject
+            <DraggableObject
               key={object.id}
               object={object}
-              isSelected={object.id === selectedObjectId}
-              onClick={() => handleObjectClick(object.id)}
-            />
+              enabled={object.id === selectedObjectId}
+              onDragStart={beginEdit}
+              onDrag={(position) => update(object.id, { position })}
+              onDragEnd={() => {
+                // 손을 뗄 때 이어지는 click까지만 무시한다
+                justDraggedRef.current = true;
+                setTimeout(() => { justDraggedRef.current = false; }, 0);
+              }}
+            >
+              <EditableObject
+                object={object}
+                isSelected={object.id === selectedObjectId}
+                onClick={() => handleObjectClick(object.id)}
+              />
+            </DraggableObject>
           ))}
+
+          {/* 다른 편집자가 선택한 오브젝트 */}
+          {peers.map((peer) => {
+            const object = objects.find(o => o.id === peer.selectedId);
+            return object && <PeerSelection key={peer.clientId} peer={peer} object={object} />;
+          })}
           
           {/* 카메라 컨트롤 */}
           <OrbitControls
-            enabled={true}
+            makeDefault
             enablePan={true}
             enableZoom={true}
             enableRotate={true}
@@ -514,6 +504,27 @@ export default function BuilderScene({
               <p className="text-sm font-semibold text-blue-600">
                 {buildingInfo.floor > 0 ? `${buildingInfo.floor}층` : `지하${Math.abs(buildingInfo.floor)}층`}
               </p>
+            </div>
+          )}
+
+          {/* 함께 편집 중인 사람 */}
+          {status && (
+            <div className="mb-4 pb-4 border-b border-gray-200">
+              <p className={`text-xs font-medium ${status === 'synced' ? 'text-green-700' : status === 'error' ? 'text-red-600' : 'text-gray-500'}`}>
+                {STATUS_LABEL[status]}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-1">
+                <span className="rounded bg-gray-200 px-1.5 py-0.5 text-xs text-gray-700">나</span>
+                {peers.map(peer => (
+                  <span
+                    key={peer.clientId}
+                    className="rounded px-1.5 py-0.5 text-xs text-white"
+                    style={{ backgroundColor: peer.color }}
+                  >
+                    {peer.name}
+                  </span>
+                ))}
+              </div>
             </div>
           )}
 
@@ -592,6 +603,20 @@ export default function BuilderScene({
           >
             + 오브젝트 추가
           </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              onClick={undo}
+              className="px-3 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 transition-colors"
+            >
+              실행 취소
+            </button>
+            <button
+              onClick={redo}
+              className="px-3 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 transition-colors"
+            >
+              다시 실행
+            </button>
+          </div>
           {selectedObjectId && (
             <button
               onClick={deleteObject}

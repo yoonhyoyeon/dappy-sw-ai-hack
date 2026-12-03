@@ -28,3 +28,8 @@ dist-ssr
 .env
 .env.*
 !.env.example
+!.env.emulator
+
+# Firebase emulator
+*-debug.log
+.firebase

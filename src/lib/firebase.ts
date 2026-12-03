@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getDatabase, ref, set, get, child, Database } from 'firebase/database';
+import { connectDatabaseEmulator, getDatabase, ref, set, get, child, Database } from 'firebase/database';
 
 // Firebase 설정
 const firebaseConfig = {
@@ -25,10 +25,19 @@ try {
   
   app = initializeApp(firebaseConfig);
   database = getDatabase(app);
+  // 로컬 개발: 실제 DB 대신 에뮬레이터 사용 (npm run dev:emulator)
+  if (import.meta.env.VITE_USE_DB_EMULATOR === 'true') {
+    connectDatabaseEmulator(database, '127.0.0.1', 9000);
+  }
   console.log('✅ Firebase 초기화 성공');
 } catch (error) {
   console.error('❌ Firebase 초기화 실패:', error);
   throw error;
+}
+
+export function getDb(): Database {
+  if (!database) throw new Error('Firebase가 초기화되지 않았습니다.');
+  return database;
 }
 
 /**
